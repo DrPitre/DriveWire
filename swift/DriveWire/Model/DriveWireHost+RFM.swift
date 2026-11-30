@@ -337,7 +337,7 @@ extension DriveWireHost {
             case DWRFMTransaction.OP_RFM_OPEN.rawValue:
                 processor = OPRFMOPEN
             case DWRFMTransaction.OP_RFM_MAKDIR.rawValue:
-                processor = OPRFMMAKDIR
+                processor = { self.OPRFMMAKDIR(data: $0) }
             case DWRFMTransaction.OP_RFM_CHGDIR.rawValue:
                 processor = { self.OPRFMCHGDIR(data: $0) }
             case DWRFMTransaction.OP_RFM_DELETE.rawValue:
@@ -397,7 +397,7 @@ extension DriveWireHost {
         switch operation {
         case 1: _ = rfmOpen(data: header, shouldCreate: true, contextCreate: true)
         case 2: _ = rfmOpen(data: header, shouldCreate: false, contextModes: true)
-        case 3: _ = OPRFMMAKDIR(data: header)
+        case 3: _ = OPRFMMAKDIR(data: header, contextModes: true)
         case 4: _ = OPRFMCHGDIR(data: header, contextReply: true)
         case 5: _ = OPRFMDELETE(data: header)
         default: preconditionFailure("invalid context operation")
@@ -572,7 +572,7 @@ extension DriveWireHost {
         case 0x19: return "SS.ELog"
         case 0x1A: return "SS.SSig"
         case 0x1B: return "SS.Relea"
-        case 0x1C: return "SS.AlfaS"
+        case 0x1C: return "SS.Attr"
         case 0x1D: return "SS.Break"
         case 0x1E: return "SS.RsBit"
         case 0x1F: return "SS.DirEnt"
@@ -669,7 +669,7 @@ extension DriveWireHost {
         return entries
     }
 
-    func OPRFMMAKDIR(data: Data) -> Int {
+    func OPRFMMAKDIR(data: Data, contextModes: Bool = false) -> Int {
         var result = 0
         let expectedCount = 4
         var capturedPathNumber = 0
@@ -704,12 +704,20 @@ extension DriveWireHost {
                 let normalizedRoot = URL(filePath: rfmRootPath).standardized.path
                 if resolved == normalizedRoot || resolved.hasPrefix(normalizedRoot + "/") {
                     do {
-                        try FileManager.default.createDirectory(
-                            atPath: resolved, withIntermediateDirectories: true)
-                        errorCode = 0
-                        log += "OP_RFM_MAKDIR(path#\(capturedPathNumber), pid=\(capturedProcessID), ppid=\(capturedParentProcessID), path=\(pathname)) -> 0\n"
-                        print("OP_RFM_MAKDIR(path#\(capturedPathNumber), pid=\(capturedProcessID), ppid=\(capturedParentProcessID), path=\(pathname)) -> 0")
-                    } catch { errorCode = 216 }
+                        if contextModes && FileManager.default.fileExists(atPath: resolved) {
+                            errorCode = 218
+                        } else {
+                            try FileManager.default.createDirectory(
+                                atPath: resolved, withIntermediateDirectories: !contextModes)
+                            errorCode = 0
+                        }
+                        log += "OP_RFM_MAKDIR(path#\(capturedPathNumber), pid=\(capturedProcessID), ppid=\(capturedParentProcessID), path=\(pathname)) -> \(errorCode)\n"
+                        print("OP_RFM_MAKDIR(path#\(capturedPathNumber), pid=\(capturedProcessID), ppid=\(capturedParentProcessID), path=\(pathname)) -> \(errorCode)")
+                    } catch {
+                        if contextModes && FileManager.default.fileExists(atPath: resolved) { errorCode = 218 }
+                        else if contextModes && FileManager.default.fileExists(atPath: (resolved as NSString).deletingLastPathComponent) { errorCode = 214 }
+                        else { errorCode = 216 }
+                    }
                 } else { errorCode = 214 }
             }
             delegate?.dataAvailable(host: self, data: Data([errorCode]))
@@ -1138,17 +1146,57 @@ extension DriveWireHost {
         return (211, Data())
     }
 
-    // SETSTT: path, status. SS.Rename ($2D) adds two zero-padded
-    // 30-byte basenames. Reply: one OS-9 status byte, including on failure.
+    // Existing SETSTT: path, code, then a code-specific fixed payload.
+    // SS.Size and SS.Attr each take a big-endian u32; SS.Rename takes 60 bytes.
     func OPRFMSETSTT(data: Data) -> Int {
         guard data.count >= 2 else { return 0 }
-        let count = data[1] == 0x2D ? 62 : 2
+        let code = data[1]
+        let count = code == 0x2D ? 62 : (code == 2 || code == 0x1C ? 6 : 2)
         guard data.count >= count else { return 0 }
-        let error: UInt8 = data[1] == 0x2D
-            ? renameRFMEntry(parent: Int(data[0]), record: Data(data[2..<62])) : 208
+        let error: UInt8
+        if code == 0x2D {
+            error = renameRFMEntry(parent: Int(data[0]), record: Data(data[2..<62]))
+        } else if code == 2 || code == 0x1C {
+            let value = data[2..<6].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            error = setRFMMetadata(pathNumber: Int(data[0]), code: code, value: value)
+        } else { error = 208 }
         delegate?.dataAvailable(host: self, data: Data([error]))
         resetState()
         return count
+    }
+
+    private func setRFMMetadata(pathNumber: Int, code: UInt8, value: UInt32) -> UInt8 {
+        guard var path = rfmPaths[pathNumber] else { return 201 }
+        let isDirectory = path.attributes[.type] as? FileAttributeType == .typeDirectory
+        do {
+            if code == 2 {
+                guard !isDirectory, let file = path.localFile else { return 203 }
+                let writeMask = path.nativeModes ? 2 : 0x0A
+                guard path.mode & writeMask != 0 else { return 203 }
+                try file.truncate(atOffset: UInt64(value))
+                try file.synchronize()
+                path.attributes[.size] = Int(value)
+                // Logical position is preserved, even beyond a truncated EOF.
+            } else {
+                guard value & ~UInt32(0x8777) == 0 else { return 225 }
+                guard (value & 0x8000 != 0) == isDirectory else { return 214 }
+                #if os(Windows)
+                return 208 // POSIX permission mapping is not available on this host.
+                #else
+                var permissions = 0
+                for (source, destination) in [(0, 6), (4, 3), (8, 0)] {
+                    let bits = Int((value >> source) & 7)
+                    let posix = ((bits & 1) << 2) | (bits & 2) | ((bits & 4) >> 2)
+                    permissions |= posix << destination
+                }
+                let url = path.metadataURL ?? URL(fileURLWithPath: rfmRootPath + path.pathname)
+                try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+                path.attributes[.posixPermissions] = permissions
+                #endif
+            }
+            rfmPaths[pathNumber] = path
+            return 0
+        } catch { return code == 2 ? 246 : 214 }
     }
 
     private func renameRFMEntry(parent: Int, record: Data) -> UInt8 {
