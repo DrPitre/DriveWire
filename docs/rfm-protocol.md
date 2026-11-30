@@ -14,7 +14,7 @@ ASCII terminated by CR (`0D`); the parser masks their high bits. A status reply
 is one byte, with zero meaning success. There is no checksum in this envelope.
 
 Do not infer reply sizes from OS-9 register sizes or send an extra acknowledgement.
-Some operations return a status, some return raw data, and writes return nothing.
+File reads return status, count and data; file writes return one completion status byte.
 
 ## Path operations
 
@@ -54,22 +54,23 @@ filesystem sandbox against host symlinks or concurrent host changes.
 | Sub-operation | Request payload | Reply |
 | --- | --- | --- |
 | `06` SEEK | path, position(4) | status |
-| `07` READ | path, maximum count(2) | actual count(2), then that many bytes |
-| `08` WRITE | path, count(2), bytes | none |
-| `09` READLN | path, maximum count(2) | actual count(2), then that many bytes |
-| `17` status READ | path, maximum count(2) | status(1), actual count(2), then bytes |
-| `19` status READLN | path, maximum count(2) | status(1), actual count(2), then bytes |
-| `0A` WRITLN | path, count(2), bytes | none |
+| `07` READ | path, maximum count(2) | status(1), actual count(2), then bytes |
+| `08` WRITE | path, count(2), bytes | status |
+| `09` READLN | path, maximum count(2) | status(1), actual count(2), then bytes |
+| `0A` WRITLN | path, count(2), bytes | status |
 | `0B` GETSTT | path, status code, code-specific payload | see below |
 | `0C` SETSTT | path, status code, code-specific payload | see below |
 | `0D` CLOSE | path | status |
 
-READ and READLN return a **two-byte** count. Zero represents EOF or a read
-failure; these operations do not return a separate error byte. The logical
+READ and READLN return a status byte followed by a **two-byte** count. Success
+is zero; EOF is 211, invalid paths are 201 and host read failures are 245.
+Error replies always carry a zero count. Zero-length reads succeed. The logical
 cursor controls subsequent reads and writes, including seek followed by write.
 READLN ends at CR or LF and returns CR as the terminator. WRITLN converts its
 first CR to host LF and ignores the remaining bytes in that declared payload.
-WRITLN also stops at `FF` padding. WRITE is binary. Neither write operation reports host write errors on the wire.
+WRITLN also stops at `FF` padding. WRITE is binary. WRITE and WRITLN return status zero after success, 201 for an invalid path,
+203 for denied native access or 246 for a host write failure. Invalid writes
+never fall back to another open descriptor.
 CLOSE releases the selected descriptor and host file handle.
 
 ## GETSTT and SETSTT
@@ -135,7 +136,7 @@ Context CREATE truncates existing regular files by default. Bit 10 requests
 exclusive creation (218 if the name exists); bit 20 preserves contents and
 positions the logical cursor at EOF. Legacy CREATE keeps its existing behavior.
 
-Sub-operations 17/19 add a status byte to READ/READLN replies. Errors always
-carry a zero count: EOF is 211, invalid paths are 201 and host read failures
-are 245. A zero-count read succeeds without reporting EOF. Legacy 07/09
-framing is unchanged. WRITE/WRITLN still have no status reply.
+The existing READ/READLN (07/09) and WRITE/WRITLN (08/0A) operations use the
+status replies above; no new sub-operation numbers are allocated. Clients must
+consume these status bytes. Earlier count-only read and unacknowledged write
+framing is no longer supported, so update guest and server together.

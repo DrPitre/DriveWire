@@ -85,8 +85,9 @@ and exclusive access (0x40). Host read/write/execute permissions are enforced;
 metadata queries need no read handle. Sharing checks include legacy opens and
 aliases of the same file within the connection.
 
-Status-bearing READ/READLN (`D6 17`/`D6 19`) use the legacy path/count request.
-Replies contain a status byte, a big-endian two-byte actual count and payload.
-Errors carry a zero count: 211 for EOF, 245 for a read failure and 201 for an
-invalid path. Zero-byte requests succeed. Legacy read framing is unchanged.
-Rebuild with `swift build -c release` when updating the Q9 guest protocol.
+Existing READ/READLN (`D6 07`/`D6 09`) reply with status, a big-endian two-byte
+actual count and payload. Errors carry a zero count: 211 for EOF, 245 for a
+read failure and 201 for an invalid path. Existing WRITE/WRITLN (`D6 08`/`D6 0A`)
+return one status byte, including 246 for a host write failure. No new opcodes
+are allocated. Update clients to consume these status bytes and rebuild the
+server with `swift build -c release` together with the Q9 guest.

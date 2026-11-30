@@ -35,10 +35,10 @@ final class RFMReceiveBoundaryTests: XCTestCase {
             request([0xd6, 0x12, 1, 1, 0, 0, 0, 1] + Array("/Y0/hello\r".utf8))
             XCTAssertEqual(capture.parts.map { $0.0 }, [Data([0])])
             request([0xd6, opcode, 1, 0, 32])
-            XCTAssertEqual(capture.parts.map { $0.0 }, [Data([0, 6]), payload])
+            XCTAssertEqual(capture.parts.map { $0.0 }, [Data([0, 0, 6]), payload])
             XCTAssertEqual(capture.parts.map { $0.1 }, [false, true])
             request([0xd6, opcode, 1, 0, 32])
-            XCTAssertEqual(capture.parts.map { $0.0 }, [Data([0, 0])])
+            XCTAssertEqual(capture.parts.map { $0.0 }, [Data([211, 0, 0])])
             XCTAssertEqual(capture.parts.map { $0.1 }, [false])
             request([0xd6, 0x0d, 1])
         }

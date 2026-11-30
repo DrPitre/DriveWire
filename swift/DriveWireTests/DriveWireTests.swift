@@ -459,7 +459,7 @@ final class DriveWireSwiftTests: XCTestCase, DriveWireDelegate {
         XCTAssertEqual(contextPath(2, "file", pid: 3, cookie: Data(cookie.dropFirst()), mode: 1, number: 2), Data([0]))
         #endif
         XCTAssertEqual(host!.rfmPaths[2]?.pathname, "/y0/data/renamed/file")
-        XCTAssertEqual(rfmRequest(7, [2, 0, 6]), Data([0, 6]) + Data("nested".utf8))
+        XCTAssertEqual(rfmRequest(7, [2, 0, 6]), Data([0, 0, 6]) + Data("nested".utf8))
         XCTAssertEqual(contextPath(4, "/y0/data/renamed", pid: 3, cookie: zero, mode: 0x81), cookie)
         XCTAssertEqual(contextPath(2, "file", pid: 3, cookie: Data(cookie.dropFirst()), mode: 1, number: 3), Data([0]))
         #if !os(Windows)
@@ -554,7 +554,7 @@ final class DriveWireSwiftTests: XCTestCase, DriveWireDelegate {
         let cookie = Data(reply.dropFirst())
         for path in ["../CMDS/grfdrv", ".../CMDS/grfdrv", "../../CMDS/grfdrv"] {
             XCTAssertEqual(contextPath(2, path, pid: 1, cookie: cookie, mode: 4), Data([0]), path)
-            XCTAssertEqual(rfmRequest(7, [1,0,3]), Data([0,3,1,2,3]))
+            XCTAssertEqual(rfmRequest(7, [1,0,3]), Data([0, 0,3,1,2,3]))
             _ = rfmRequest(13,[1])
         }
         // Root chd .. must return a usable cookie for DD, not the export root.
@@ -619,7 +619,7 @@ final class DriveWireSwiftTests: XCTestCase, DriveWireDelegate {
         XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 1), Data([214]))
         XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 0), Data([0]))
         XCTAssertEqual(rfmRequest(11,[1,2]), Data([0,0,0,3]))
-        XCTAssertEqual(rfmRequest(0x17,[1,0,1]), Data([203,0,0]))
+        XCTAssertEqual(rfmRequest(7,[1,0,1]), Data([203,0,0]))
         _ = rfmRequest(13,[1])
         try FileManager.default.setAttributes([.posixPermissions: 0o200], ofItemAtPath: file.path)
         XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 2), Data([0]))
@@ -630,7 +630,7 @@ final class DriveWireSwiftTests: XCTestCase, DriveWireDelegate {
         XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 5), Data([214]))
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 4), Data([0]))
-        XCTAssertEqual(rfmRequest(0x17,[1,0,1]), Data([0,0,1,88]))
+        XCTAssertEqual(rfmRequest(7,[1,0,1]), Data([0,0,1,88]))
         _ = rfmRequest(13,[1])
         XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 0x41), Data([0]))
         XCTAssertEqual(rfmPathRequest(2, "/y0/access", pid: 2, owner: 0, mode: 1, number: 2), Data([253]))
@@ -665,15 +665,38 @@ final class DriveWireSwiftTests: XCTestCase, DriveWireDelegate {
         defer { host!.resetRFMState(); try? FileManager.default.removeItem(at: folder) }
         try Data("A".utf8).write(to: folder.appendingPathComponent("y0/status"))
         XCTAssertEqual(rfmPathRequest(2, "/y0/status", pid: 1, owner: 0, mode: 1), Data([0]))
-        XCTAssertEqual(rfmRequest(0x17,[1,0,8]), Data([0,0,1,65]))
-        XCTAssertEqual(rfmRequest(0x17,[1,0,8]), Data([211,0,0]))
-        XCTAssertEqual(rfmRequest(0x19,[1,0,8]), Data([211,0,0]))
-        XCTAssertEqual(rfmRequest(0x17,[1,0,0]), Data([0,0,0]))
-        XCTAssertEqual(rfmRequest(0x17,[31,0,1]), Data([201,0,0]))
+        XCTAssertEqual(rfmRequest(7,[1,0,8]), Data([0,0,1,65]))
+        XCTAssertEqual(rfmRequest(7,[1,0,8]), Data([211,0,0]))
+        XCTAssertEqual(rfmRequest(9,[1,0,8]), Data([211,0,0]))
+        XCTAssertEqual(rfmRequest(7,[1,0,0]), Data([0,0,0]))
+        XCTAssertEqual(rfmRequest(7,[31,0,1]), Data([201,0,0]))
         try host!.rfmPaths[1]!.localFile!.close()
-        XCTAssertEqual(rfmRequest(0x17,[1,0,1]), Data([245,0,0]))
-        // Legacy read framing is unchanged.
-        XCTAssertEqual(rfmRequest(7,[1,0,1]), Data([0,0]))
+        XCTAssertEqual(rfmRequest(7,[1,0,1]), Data([245,0,0]))
+    }
+
+    func testRFMWriteStatusAndInvalidPathIsolation() throws {
+        let folder = try rfmFolder()
+        defer { host!.resetRFMState(); try? FileManager.default.removeItem(at: folder) }
+        for opcode: UInt8 in [8, 10] {
+            XCTAssertEqual(contextPath(1, "/y0/write-status", pid: 1, cookie: Data([0,0,0]), mode: 2), Data([0]))
+            XCTAssertEqual(rfmRequest(opcode, [31,0,1,88]), Data([201]))
+            XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("y0/write-status")), Data())
+            XCTAssertEqual(rfmRequest(opcode, [1,0,0]), Data([0]))
+            responseData.removeAll()
+            var fragment = Data([host!.OPRFM, opcode, 1, 0, 2, 65])
+            host!.send(data: &fragment)
+            XCTAssertTrue(responseData.isEmpty)
+            var finalByte = Data([66])
+            host!.send(data: &finalByte)
+            XCTAssertEqual(responseData, Data([0]))
+            XCTAssertEqual(rfmRequest(opcode, [1,0,1,65]), Data([0]))
+            try host!.rfmPaths[1]!.localFile!.close()
+            XCTAssertEqual(rfmRequest(opcode, [1,0,1,66]), Data([246]))
+            _ = rfmRequest(13, [1])
+            XCTAssertEqual(contextPath(2, "/y0/write-status", pid: 1, cookie: Data([0,0,0]), mode: 1), Data([0]))
+            XCTAssertEqual(rfmRequest(opcode, [1,0,1,67]), Data([203]))
+            _ = rfmRequest(13, [1])
+        }
     }
 
     func testRFMLiveReadWriteSizeEOFAndIndependentHandles() throws {
@@ -683,23 +706,23 @@ final class DriveWireSwiftTests: XCTestCase, DriveWireDelegate {
             try? FileManager.default.removeItem(at: folder)
         }
         XCTAssertEqual(rfmPathRequest(1, "/y0/file", pid: 9, owner: 0, mode: 3), Data([0]))
-        XCTAssertTrue(rfmRequest(8, [1, 0, 3] + Array("ABC".utf8)).isEmpty)
+        XCTAssertEqual(rfmRequest(8, [1, 0, 3] + Array("ABC".utf8)), Data([0]))
         XCTAssertEqual(rfmRequest(11, [1, 2]), Data([0, 0, 0, 3]))
         XCTAssertEqual(rfmRequest(6, [1, 0, 0, 0, 0]), Data([0]))
         XCTAssertEqual(rfmRequest(11, [1, 6]), Data([0]))
-        XCTAssertEqual(rfmRequest(7, [1, 0, 3]), Data([0, 3] + Array("ABC".utf8)))
+        XCTAssertEqual(rfmRequest(7, [1, 0, 3]), Data([0, 0, 3] + Array("ABC".utf8)))
         XCTAssertEqual(rfmRequest(11, [1, 6]), Data([211]))
         XCTAssertEqual(rfmPathRequest(2, "/y0/file", pid: 9, owner: 0, mode: 1, number: 2), Data([0]))
         XCTAssertEqual(rfmRequest(6, [1, 0, 0, 0, 1]), Data([0]))
-        XCTAssertTrue(rfmRequest(8, [1, 0, 1, 90]).isEmpty)
-        XCTAssertEqual(rfmRequest(7, [2, 0, 3]), Data([0, 3] + Array("AZC".utf8)))
+        XCTAssertEqual(rfmRequest(8, [1, 0, 1, 90]), Data([0]))
+        XCTAssertEqual(rfmRequest(7, [2, 0, 3]), Data([0, 0, 3] + Array("AZC".utf8)))
         XCTAssertEqual(rfmRequest(6, [1, 0, 0, 0, 5]), Data([0]))
-        XCTAssertTrue(rfmRequest(8, [1, 0, 1, 81]).isEmpty)
+        XCTAssertEqual(rfmRequest(8, [1, 0, 1, 81]), Data([0]))
         XCTAssertEqual(rfmRequest(11, [2, 6]), Data([0])) // other handle sees growth
         XCTAssertEqual(rfmRequest(11, [2, 2]), Data([0, 0, 0, 6]))
-        XCTAssertEqual(rfmRequest(7, [2, 0, 3]), Data([0, 3, 0, 0, 81]))
+        XCTAssertEqual(rfmRequest(7, [2, 0, 3]), Data([0, 0, 3, 0, 0, 81]))
         XCTAssertEqual(rfmRequest(6, [1, 0, 0, 0, 8]), Data([0]))
-        XCTAssertTrue(rfmRequest(8, [1, 0, 0]).isEmpty) // empty write must not extend
+        XCTAssertEqual(rfmRequest(8, [1, 0, 0]), Data([0])) // empty write must not extend
         XCTAssertEqual(rfmRequest(11, [1, 2]), Data([0, 0, 0, 6]))
         let fd = rfmRequest(11, [2, 15, 0, 16])
         XCTAssertEqual(fd.count, 16)
@@ -714,14 +737,14 @@ final class DriveWireSwiftTests: XCTestCase, DriveWireDelegate {
             try? FileManager.default.removeItem(at: folder)
         }
         XCTAssertEqual(rfmPathRequest(1, "/y0/lines", pid: 9, owner: 0, mode: 3), Data([0]))
-        XCTAssertTrue(rfmRequest(10, [1, 0, 3, 65, 13, 90]).isEmpty)
-        XCTAssertTrue(rfmRequest(10, [1, 0, 2, 66, 13]).isEmpty)
+        XCTAssertEqual(rfmRequest(10, [1, 0, 3, 65, 13, 90]), Data([0]))
+        XCTAssertEqual(rfmRequest(10, [1, 0, 2, 66, 13]), Data([0]))
         XCTAssertEqual(rfmRequest(11, [1, 2]), Data([0, 0, 0, 4]))
         XCTAssertEqual(rfmRequest(6, [1, 0, 0, 0, 0]), Data([0]))
-        XCTAssertEqual(rfmRequest(9, [1, 0, 16]), Data([0, 2, 65, 13]))
+        XCTAssertEqual(rfmRequest(9, [1, 0, 16]), Data([0, 0, 2, 65, 13]))
         XCTAssertEqual(rfmRequest(11, [1, 5]), Data([0, 0, 0, 2]))
-        XCTAssertEqual(rfmRequest(9, [1, 0, 16]), Data([0, 2, 66, 13]))
-        XCTAssertEqual(rfmRequest(9, [1, 0, 16]), Data([0, 0]))
+        XCTAssertEqual(rfmRequest(9, [1, 0, 16]), Data([0, 0, 2, 66, 13]))
+        XCTAssertEqual(rfmRequest(9, [1, 0, 16]), Data([211, 0, 0]))
         XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("y0/lines")), Data([65, 10, 66, 10]))
     }
 

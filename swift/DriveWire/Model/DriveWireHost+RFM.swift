@@ -328,10 +328,6 @@ extension DriveWireHost {
             switch currentSubTransaction {
             case 0x11...0x15:
                 processor = { self.rfmContextPath(data: $0, operation: rfmSubOp & 0x0F) }
-            case 0x17:
-                processor = { self.OPRFMREAD(data: $0, statusReply: true) }
-            case 0x19:
-                processor = { self.OPRFMREADLN(data: $0, statusReply: true) }
             case DWRFMTransaction.OP_RFM_CREATE.rawValue:
                 processor = OPRFMCREATE
             case DWRFMTransaction.OP_RFM_OPEN.rawValue:
@@ -890,9 +886,8 @@ extension DriveWireHost {
         return result
     }
 
-    // Receives: path#(1) then maxBytes(2). Sends: count(1) then count bytes.
-    // count=0 signals EOF; rfm.asm treats it as E$EOF.
-    func OPRFMREAD(data: Data, statusReply: Bool = false) -> Int {
+    // Receives: path(1), maximum count(2). Replies: status(1), count(2), payload.
+    func OPRFMREAD(data: Data) -> Int {
         var result = 0
         let expectedCount = 3
 
@@ -907,19 +902,16 @@ extension DriveWireHost {
                 let ec = errorCode != 0 ? Int(errorCode) : Int(lineData.count)
                 log += "OP_RFM_READ(path#\(pathNumber), max=\(maxBytes)) -> \(ec)\n"
                 print("OP_RFM_READ(path#\(pathNumber), max=\(maxBytes)) -> \(ec)")
-                if statusReply { delegate?.dataAvailable(host: self, data: Data([errorCode])) }
-                if errorCode != 0 {
-                    delegate?.dataAvailable(host: self, data: Data([0x00, 0x00]))
-                } else {
-                    delegate?.dataAvailable(host: self, data: Data([UInt8(lineData.count >> 8), UInt8(lineData.count & 0xFF)]))
+                let count = errorCode == 0 ? lineData.count : 0
+                delegate?.dataAvailable(host: self, data: Data([errorCode, UInt8(count >> 8), UInt8(count & 0xFF)]))
+                if errorCode == 0 {
                     if !lineData.isEmpty {
                         Thread.sleep(forTimeInterval: 0.002)
                         delegate?.dataAvailableAfterReceiveBoundary(host: self, data: lineData)
                     }
                 }
             } else {
-                if statusReply { delegate?.dataAvailable(host: self, data: Data([201])) }
-                delegate?.dataAvailable(host: self, data: Data([0x00, 0x00]))
+                delegate?.dataAvailable(host: self, data: Data([201, 0, 0]))
             }
             resetState()
         }
@@ -927,8 +919,7 @@ extension DriveWireHost {
         return result
     }
 
-    // Receives: path#(1) then count(2) then count bytes. No response.
-    // Receives: path#(1) then count(2) then count bytes. No response.
+    // Receives: path(1), count(2), payload. Replies with one status byte.
     func OPRFMWRITE(data: Data) -> Int {
         var result = 0
         let headerCount = 3
@@ -938,12 +929,12 @@ extension DriveWireHost {
             let byteCount = Int(data[1]) * 256 + Int(data[2])
             let totalCount = headerCount + byteCount
             if data.count >= totalCount {
-                let key = rfmPaths[pathNumber] != nil ? pathNumber
-                    : rfmPaths.first { $0.value.localFile != nil }?.key
-                if let k = key, var descriptor = rfmPaths[k] {
-                    _ = descriptor.writeToFile(data: Data(data[headerCount..<totalCount]))
-                    rfmPaths[k] = descriptor
+                var status: UInt8 = 201
+                if var descriptor = rfmPaths[pathNumber] {
+                    status = descriptor.writeToFile(data: Data(data[headerCount..<totalCount]))
+                    rfmPaths[pathNumber] = descriptor
                 }
+                delegate?.dataAvailable(host: self, data: Data([status]))
                 log += "OP_RFM_WRITE(path#\(pathNumber), bytes=\(byteCount))\n"
                 print("OP_RFM_WRITE(path#\(pathNumber), bytes=\(byteCount))")
                 result = totalCount
@@ -954,8 +945,8 @@ extension DriveWireHost {
         return result
     }
 
-    // Receives: path#(1) then maxBytes(2). Sends: count(1) then count bytes.
-    func OPRFMREADLN(data: Data, statusReply: Bool = false) -> Int {
+    // Receives: path(1), maximum count(2). Replies: status(1), count(2), payload.
+    func OPRFMREADLN(data: Data) -> Int {
         var result = 0
         let expectedCount = 3
 
@@ -970,19 +961,16 @@ extension DriveWireHost {
                 let ec = errorCode != 0 ? Int(errorCode) : Int(lineData.count)
                 log += "OP_RFM_READLN(path#\(pathNumber), max=\(maxBytes)) -> \(ec)\n"
                 print("OP_RFM_READLN(path#\(pathNumber), max=\(maxBytes)) -> \(ec)")
-                if statusReply { delegate?.dataAvailable(host: self, data: Data([errorCode])) }
-                if errorCode != 0 {
-                    delegate?.dataAvailable(host: self, data: Data([0x00, 0x00]))
-                } else {
-                    delegate?.dataAvailable(host: self, data: Data([UInt8(lineData.count >> 8), UInt8(lineData.count & 0xFF)]))
+                let count = errorCode == 0 ? lineData.count : 0
+                delegate?.dataAvailable(host: self, data: Data([errorCode, UInt8(count >> 8), UInt8(count & 0xFF)]))
+                if errorCode == 0 {
                     if !lineData.isEmpty {
                         Thread.sleep(forTimeInterval: 0.002)
                         delegate?.dataAvailableAfterReceiveBoundary(host: self, data: lineData)
                     }
                 }
             } else {
-                if statusReply { delegate?.dataAvailable(host: self, data: Data([201])) }
-                delegate?.dataAvailable(host: self, data: Data([0x00, 0x00]))
+                delegate?.dataAvailable(host: self, data: Data([201, 0, 0]))
             }
             resetState()
         }
@@ -990,7 +978,7 @@ extension DriveWireHost {
         return result
     }
 
-    // Receives: path#(1) then count(2) then count bytes. No response.
+    // Receives: path(1), count(2), payload. Replies with one status byte.
     func OPRFMWRITLN(data: Data) -> Int {
         var result = 0
         let headerCount = 3
@@ -1000,12 +988,12 @@ extension DriveWireHost {
             let byteCount = Int(data[1]) * 256 + Int(data[2])
             let totalCount = headerCount + byteCount
             if data.count >= totalCount {
-                let key = rfmPaths[pathNumber] != nil ? pathNumber
-                    : rfmPaths.first { $0.value.localFile != nil }?.key
-                if let k = key, var descriptor = rfmPaths[k] {
-                    _ = descriptor.writeToFile(data: Data(data[headerCount..<totalCount]), translateCR: true)
-                    rfmPaths[k] = descriptor
+                var status: UInt8 = 201
+                if var descriptor = rfmPaths[pathNumber] {
+                    status = descriptor.writeToFile(data: Data(data[headerCount..<totalCount]), translateCR: true)
+                    rfmPaths[pathNumber] = descriptor
                 }
+                delegate?.dataAvailable(host: self, data: Data([status]))
                 log += "OP_RFM_WRITLN(path#\(pathNumber), bytes=\(byteCount))\n"
                 print("OP_RFM_WRITLN(path#\(pathNumber), bytes=\(byteCount))")
                 result = totalCount
