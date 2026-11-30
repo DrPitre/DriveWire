@@ -90,9 +90,23 @@ for an unknown path; SS.EOF returns 211. SS.FD returns zero bytes of the request
 length for an unknown path. These are implementation limitations, not generalized
 OS-9 error guarantees.
 
-SETSTT `2D` takes two zero-padded 30-byte basenames after the path and status
-code. It renames within the directory opened by that path and returns a status.
-Other SETSTT codes currently return success without applying a change.
+SETSTT always returns one status byte. Supported payloads after path/code:
+
+| SETSTT code | Extra request bytes | Effect |
+| --- | --- | --- |
+| `02` SS.Size | size(4) | resize a writable regular file; preserve the logical cursor |
+| `1C` SS.Attr | attributes(4) | set host owner/group/other permissions |
+| `2D` SS.Rename | two zero-padded 30-byte basenames | rename within the opened directory |
+
+SS.Size extends with zero bytes or discards data beyond a shortened EOF.
+SS.Attr uses read=1, write=2, execute=4 in nibbles at bits 0, 4 and 8 for
+owner/group/public (mask `0777` hex). Directory identity is bit `8000` hex;
+it must match the existing host type. Other bits return 225. This format is
+independent of the legacy eight-bit attribute field in synthesized FD sectors.
+The host performs chmod using its server account; guest owner IDs are not
+mapped to host users. Directory/file type conversion is unsupported.
+Invalid paths return 201; a readonly resize returns 203; host resize failures
+return 246 and attribute failures return 214. Unknown setters return 208.
 See [SS.Rename](rfm-rename.md) for validation and directory-cookie behavior.
 
 [SS.ReadDir](rfm-readdir.md) returns 32-byte name/ID records or 45-byte records
@@ -140,3 +154,16 @@ The existing READ/READLN (07/09) and WRITE/WRITLN (08/0A) operations use the
 status replies above; no new sub-operation numbers are allocated. Clients must
 consume these status bytes. Earlier count-only read and unacknowledged write
 framing is no longer supported, so update guest and server together.
+
+
+Context MAKDIR (`13`) creates one leaf directory. Existing entries return 218;
+missing parents fail with 216. It allocates no persistent open path. Legacy
+MAKDIR (`03`) retains its historical intermediate-directory behavior. New clients
+can create parents explicitly, one leaf at a time.
+
+CREATE framing remains unchanged. A client can apply initial size and explicit
+permissions through SS.Size/SS.Attr after CREATE. Request write access while
+initially sizing, then enforce the caller's final access locally or reopen with
+that access. Apply permissions after sizing. Metadata changes and creation are
+separate operations; an error in a later step can leave a created/truncated
+entry. No new read/write or path-operation opcodes are allocated.
