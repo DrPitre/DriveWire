@@ -57,6 +57,8 @@ filesystem sandbox against host symlinks or concurrent host changes.
 | `07` READ | path, maximum count(2) | actual count(2), then that many bytes |
 | `08` WRITE | path, count(2), bytes | none |
 | `09` READLN | path, maximum count(2) | actual count(2), then that many bytes |
+| `17` status READ | path, maximum count(2) | status(1), actual count(2), then bytes |
+| `19` status READLN | path, maximum count(2) | status(1), actual count(2), then bytes |
 | `0A` WRITLN | path, count(2), bytes | none |
 | `0B` GETSTT | path, status code, code-specific payload | see below |
 | `0C` SETSTT | path, status code, code-specific payload | see below |
@@ -118,3 +120,22 @@ The protocol is exercised in
 [DriveWireTests.swift](../swift/DriveWireTests/DriveWireTests.swift) and the
 [serial integration test](../scripts/test-serial-server.py). For current server
 configuration and serial behavior, see the [desktop guide](../desktop/README.md).
+
+
+## Native context access and status-bearing reads
+
+Context OPEN/CREATE (`12`/`11`) use native access bits: 01 read, 02 write,
+04 execute, 40 exclusive/nonshareable and 80 directory. Mode zero on a regular
+file supports metadata without opening a read handle; reads/writes are denied.
+Host read, write and execute permissions apply to requested access. Exclusive
+opens and DELETE protection compare file identities, including hard-link aliases,
+within the connection. Conflicts return 253.
+
+Context CREATE truncates existing regular files by default. Bit 10 requests
+exclusive creation (218 if the name exists); bit 20 preserves contents and
+positions the logical cursor at EOF. Legacy CREATE keeps its existing behavior.
+
+Sub-operations 17/19 add a status byte to READ/READLN replies. Errors always
+carry a zero count: EOF is 211, invalid paths are 201 and host read failures
+are 245. A zero-count read succeeds without reporting EOF. Legacy 07/09
+framing is unchanged. WRITE/WRITLN still have no status reply.

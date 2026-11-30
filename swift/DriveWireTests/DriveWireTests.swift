@@ -547,6 +547,7 @@ final class DriveWireSwiftTests: XCTestCase, DriveWireDelegate {
         let cmds = folder.appendingPathComponent("DD/CMDS")
         try FileManager.default.createDirectory(at: cmds, withIntermediateDirectories: true)
         try Data([1,2,3]).write(to: cmds.appendingPathComponent("grfdrv"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cmds.appendingPathComponent("grfdrv").path)
         let zero = Data([0,0,0])
         let reply = contextPath(4, "/DD", pid: 1, cookie: zero, mode: 0x85)
         XCTAssertEqual(reply.first, 0)
@@ -606,6 +607,73 @@ final class DriveWireSwiftTests: XCTestCase, DriveWireDelegate {
         XCTAssertEqual(rfmPathRequest(4, "/y0/bin", pid: 7, owner: 0, mode: 0x85), Data([0]))
         XCTAssertEqual(host!.rfmCurrentDir[7], "/y0/bin")
         XCTAssertEqual(host!.rfmCurrentExecDir[7], "/y0/bin")
+    }
+
+    func testRFMNativeMetadataExclusiveAndExecuteModes() throws {
+        let folder = try rfmFolder()
+        defer { host!.resetRFMState(); try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("y0/access")
+        try Data("XYZ".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        let zero = Data([0,0,0])
+        XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 1), Data([214]))
+        XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 0), Data([0]))
+        XCTAssertEqual(rfmRequest(11,[1,2]), Data([0,0,0,3]))
+        XCTAssertEqual(rfmRequest(0x17,[1,0,1]), Data([203,0,0]))
+        _ = rfmRequest(13,[1])
+        try FileManager.default.setAttributes([.posixPermissions: 0o200], ofItemAtPath: file.path)
+        XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 2), Data([0]))
+        _ = rfmRequest(13,[1])
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: file.path)
+        XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 2), Data([214]))
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 5), Data([214]))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 4), Data([0]))
+        XCTAssertEqual(rfmRequest(0x17,[1,0,1]), Data([0,0,1,88]))
+        _ = rfmRequest(13,[1])
+        XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 0x41), Data([0]))
+        XCTAssertEqual(rfmPathRequest(2, "/y0/access", pid: 2, owner: 0, mode: 1, number: 2), Data([253]))
+        _ = rfmRequest(13,[1])
+        XCTAssertEqual(rfmPathRequest(2, "/y0/access", pid: 2, owner: 0, mode: 1, number: 2), Data([0]))
+        XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 0x41), Data([253]))
+        _ = rfmRequest(13,[2])
+    }
+
+    func testRFMContextCreateTruncateExclusiveAppendAndDeleteProtection() throws {
+        let folder = try rfmFolder()
+        defer { host!.resetRFMState(); try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("y0/compat")
+        try Data("old contents".utf8).write(to: file)
+        let zero = Data([0,0,0])
+        XCTAssertEqual(contextPath(1, "/y0/compat", pid: 1, cookie: zero, mode: 0x12), Data([218]))
+        XCTAssertEqual(try Data(contentsOf: file), Data("old contents".utf8))
+        XCTAssertEqual(contextPath(1, "/y0/compat", pid: 1, cookie: zero, mode: 2), Data([0]))
+        XCTAssertEqual(try Data(contentsOf: file), Data())
+        XCTAssertEqual(contextPath(5, "/y0/compat", pid: 1, cookie: zero, mode: 2), Data([253]))
+        _ = rfmRequest(8, [1,0,1,65]); _ = rfmRequest(13,[1])
+        XCTAssertEqual(contextPath(1, "/y0/compat", pid: 1, cookie: zero, mode: 0x22), Data([0]))
+        _ = rfmRequest(8,[1,0,1,66]); _ = rfmRequest(13,[1])
+        XCTAssertEqual(try Data(contentsOf: file), Data("AB".utf8))
+        XCTAssertEqual(contextPath(5, "/y0/compat", pid: 1, cookie: zero, mode: 2), Data([0]))
+        XCTAssertEqual(contextPath(1, "/y0/compat", pid: 1, cookie: zero, mode: 0x12), Data([0]))
+        _ = rfmRequest(13,[1])
+    }
+
+    func testRFMStatusReadsDistinguishEOFReadErrorsAndInvalidPaths() throws {
+        let folder = try rfmFolder()
+        defer { host!.resetRFMState(); try? FileManager.default.removeItem(at: folder) }
+        try Data("A".utf8).write(to: folder.appendingPathComponent("y0/status"))
+        XCTAssertEqual(rfmPathRequest(2, "/y0/status", pid: 1, owner: 0, mode: 1), Data([0]))
+        XCTAssertEqual(rfmRequest(0x17,[1,0,8]), Data([0,0,1,65]))
+        XCTAssertEqual(rfmRequest(0x17,[1,0,8]), Data([211,0,0]))
+        XCTAssertEqual(rfmRequest(0x19,[1,0,8]), Data([211,0,0]))
+        XCTAssertEqual(rfmRequest(0x17,[1,0,0]), Data([0,0,0]))
+        XCTAssertEqual(rfmRequest(0x17,[31,0,1]), Data([201,0,0]))
+        try host!.rfmPaths[1]!.localFile!.close()
+        XCTAssertEqual(rfmRequest(0x17,[1,0,1]), Data([245,0,0]))
+        // Legacy read framing is unchanged.
+        XCTAssertEqual(rfmRequest(7,[1,0,1]), Data([0,0]))
     }
 
     func testRFMLiveReadWriteSizeEOFAndIndependentHandles() throws {
