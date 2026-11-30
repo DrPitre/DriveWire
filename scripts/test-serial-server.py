@@ -87,8 +87,8 @@ with tempfile.TemporaryDirectory(prefix='DriveWire serial ') as directory:
             assert request(b'\xd6\x02\x01\0\0\x01OS9Boot\r',1)==b'\0'
             assert request(b'\xd6\x0b\x01\x02',4)==(65536).to_bytes(4,'big')
             # A maximum-sized RFM response must survive partial OS writes.
-            os.write(master,b'\xd6\x07\x01\xff\xff');assert receive(2)==b'\xff\xff';assert receive(65535)==(payload*256)[:65535]
-            os.write(master,b'\xd6\x07\x01\0\x01');assert receive(2)==b'\0\x01';assert receive(1)==b'\xff'
+            os.write(master,b'\xd6\x07\x01\xff\xff');assert receive(3)==b'\0\xff\xff';assert receive(65535)==(payload*256)[:65535]
+            os.write(master,b'\xd6\x07\x01\0\x01');assert receive(3)==b'\0\0\x01';assert receive(1)==b'\xff'
             assert request(b'\xd6\x0d\x01',1)==b'\0'
             # Keep an RFM cookie and a partial pathname across an actual hangup.
             cookie=request(b'\xd6\x14\x01\x01\0\0\0\x85/DD\r',4)[1:]
