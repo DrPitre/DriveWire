@@ -27,6 +27,12 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Import Swift signing keys
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -o pipefail
+          curl --fail --silent --show-error --location https://swift.org/keys/all-keys.asc | gpg --batch --import
       - uses: swift-actions/setup-swift@d8e84bc3a450686a95474d7d6fa4a3301498debc
         if: runner.os != 'Windows'
         with:
