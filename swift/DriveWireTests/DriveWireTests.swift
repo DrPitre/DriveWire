@@ -616,7 +616,9 @@ final class DriveWireSwiftTests: XCTestCase, DriveWireDelegate {
         try Data("XYZ".utf8).write(to: file)
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
         let zero = Data([0,0,0])
+        #if !os(Windows)
         XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 1), Data([214]))
+        #endif
         XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 0), Data([0]))
         XCTAssertEqual(rfmRequest(11,[1,2]), Data([0,0,0,3]))
         XCTAssertEqual(rfmRequest(7,[1,0,1]), Data([203,0,0]))
@@ -627,7 +629,9 @@ final class DriveWireSwiftTests: XCTestCase, DriveWireDelegate {
         try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: file.path)
         XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 2), Data([214]))
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        #if !os(Windows)
         XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 5), Data([214]))
+        #endif
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         XCTAssertEqual(contextPath(2, "/y0/access", pid: 1, cookie: zero, mode: 4), Data([0]))
         XCTAssertEqual(rfmRequest(7,[1,0,1]), Data([0,0,1,88]))
