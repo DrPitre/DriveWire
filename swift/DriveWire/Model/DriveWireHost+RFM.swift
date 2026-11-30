@@ -601,10 +601,14 @@ extension DriveWireHost {
         // DD/SYS may point outside DD, but its guest parent must remain DD.
         let url = URL(fileURLWithPath: path).standardized
         let key = rfmIdentityPath(url)
+        return lsnForCanonicalPath(key, hostPath: path)
+    }
+
+    private func lsnForCanonicalPath(_ key: String, hostPath: String) -> Int {
         if let existing = rfmLSNByPath[key] { return existing }
         let lsn = rfmLSNCounter
         rfmLSNByPath[key] = lsn
-        rfmLSNToPath[lsn] = path
+        rfmLSNToPath[lsn] = hostPath
         rfmLSNCounter += 1
         return lsn
     }
@@ -652,9 +656,14 @@ extension DriveWireHost {
         entries.append(contentsOf: RFMPathDescriptor.makeOS9DirEntry(".",  lsn: lsnForPath(selfPath)))
 
         if let contents = try? FileManager.default.contentsOfDirectory(atPath: dirPath) {
+            // Enumeration supplies stored child spellings; normalize the parent once.
+            // Re-enumerating every ancestor for every child is quadratic for large dirs.
+            let canonicalDirectory = URL(fileURLWithPath: rfmIdentityPath(URL(fileURLWithPath: selfPath)))
             for name in contents.sorted() {
                 let childPath = dirPath + "/" + name
-                entries.append(contentsOf: RFMPathDescriptor.makeOS9DirEntry(name, lsn: lsnForPath(childPath)))
+                let key = canonicalDirectory.appendingPathComponent(name).path
+                entries.append(contentsOf: RFMPathDescriptor.makeOS9DirEntry(name,
+                    lsn: lsnForCanonicalPath(key, hostPath: childPath)))
             }
         }
         return entries
