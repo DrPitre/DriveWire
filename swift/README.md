@@ -72,22 +72,3 @@ with no RBF modules or server-mounted virtual disks.
 See [PORTABLE.md](PORTABLE.md) for the shared Swift package and TCP server for
 Windows, macOS and Linux. The existing Xcode application continues to use its
 native Mac backends while sharing the protocol implementation.
-
-## Q9 ARM64 RFM compatibility
-
-Context CREATE (`D6 11`) truncates regular files by default. Mode 0x10 requests
-atomic exclusive creation (218 if present), and 0x20 opens at EOF without
-truncation. Legacy CREATE retains its earlier behavior. DELETE rejects live
-RFM paths (253), including aliases within the connection.
-
-Context OPEN (`D6 12`) supports metadata-only mode zero, execute access (0x04),
-and exclusive access (0x40). Host read/write/execute permissions are enforced;
-metadata queries need no read handle. Sharing checks include legacy opens and
-aliases of the same file within the connection.
-
-Existing READ/READLN (`D6 07`/`D6 09`) reply with status, a big-endian two-byte
-actual count and payload. Errors carry a zero count: 211 for EOF, 245 for a
-read failure and 201 for an invalid path. Existing WRITE/WRITLN (`D6 08`/`D6 0A`)
-return one status byte, including 246 for a host write failure. No new opcodes
-are allocated. Update clients to consume these status bytes and rebuild the
-server with `swift build -c release` together with the Q9 guest.
