@@ -128,7 +128,7 @@ record. The portable serial transport paces these boundaries for bitbanger
 receivers. TCP carries the same bytes without that transport delay.
 
 Relevant status values include 201 (bad path), 211 (EOF), 214 (access/mode
-failure), 215 (invalid request or nonempty directory, depending on operation),
+failure), 215 (invalid request or legacy nonempty directory, depending on operation),
 216 (missing path/context), and 218 (rename destination exists). Consult the
 specific operation rather than assuming every host error is distinguishable.
 
@@ -168,3 +168,14 @@ initially sizing, then enforce the caller's final access locally or reopen with
 that access. Apply permissions after sizing. Metadata changes and creation are
 separate operations; an error in a later step can leave a created/truncated
 entry. No new read/write or path-operation opcodes are allocated.
+
+
+Context DELETE (`15`) uses mode bit `80` to select directory deletion. With
+that bit clear, directories are refused (214); with it set, regular files and
+directory symlinks are refused (214). Directory requests remove only empty
+directories (238 otherwise). Open targets remain protected with 253. Device
+root entries are refused regardless of type/mode. Clients perform any recursive
+walk themselves and must close a directory's open paths before deleting it.
+Legacy DELETE (`05`) retains its former file/empty-directory behavior, including
+its historical 215 reply for a nonempty directory.
+No opcode or reply framing changes are involved.
