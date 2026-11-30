@@ -36,9 +36,13 @@ final class RFMCreationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("DD/missing").path))
         XCTAssertTrue(host.rfmPaths.isEmpty)
         XCTAssertEqual(context(0x12, 1, 0x80, "/DD/one"), Data([0]))
+        #if os(Windows)
+        XCTAssertEqual(set(1, 0x1c, 0x8007), Data([208]))
+        #else
         XCTAssertEqual(set(1, 0x1c, 0x8007), Data([0]))
         let dirMode = try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent("DD/one").path)[.posixPermissions] as? NSNumber
         XCTAssertEqual(dirMode?.intValue, 0o700)
+        #endif
         XCTAssertEqual(request([0xd6, 0x0d, 1]), Data([0]))
 
         XCTAssertEqual(context(0x11, 1, 3, "/DD/file"), Data([0]))
@@ -47,9 +51,13 @@ final class RFMCreationTests: XCTestCase {
         XCTAssertEqual(request([0xd6, 0x0b, 1, 2]), Data([0, 0, 0x10, 1]))
         XCTAssertEqual(request([0xd6, 0x0b, 1, 5]), Data([0, 0, 0, 0]))
         XCTAssertEqual(request([0xd6, 7, 1, 0, 4]), Data([0, 0, 4, 0, 0, 0, 0]))
+        #if os(Windows)
+        XCTAssertEqual(set(1, 0x1c, 0x13), Data([208]))
+        #else
         XCTAssertEqual(set(1, 0x1c, 0x13), Data([0]))
         let mode = try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent("DD/file").path)[.posixPermissions] as? NSNumber
         XCTAssertEqual(mode?.intValue, 0o640)
+        #endif
         XCTAssertEqual(set(1, 0x1c, 0x8007), Data([214]))
         XCTAssertEqual(set(1, 0x1c, 0x8888), Data([225]))
         XCTAssertEqual(set(99, 2, 1), Data([201]))

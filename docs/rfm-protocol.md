@@ -104,7 +104,8 @@ owner/group/public (mask `0777` hex). Directory identity is bit `8000` hex;
 it must match the existing host type. Other bits return 225. This format is
 independent of the legacy eight-bit attribute field in synthesized FD sectors.
 The host performs chmod using its server account; guest owner IDs are not
-mapped to host users. Directory/file type conversion is unsupported.
+mapped to host users. Directory/file type conversion is unsupported. Windows
+hosts return 208 for POSIX attribute changes; size changes remain supported.
 Invalid paths return 201; a readonly resize returns 203; host resize failures
 return 246 and attribute failures return 214. Unknown setters return 208.
 See [SS.Rename](rfm-rename.md) for validation and directory-cookie behavior.

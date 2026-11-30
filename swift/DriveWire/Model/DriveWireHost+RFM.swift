@@ -1180,6 +1180,9 @@ extension DriveWireHost {
             } else {
                 guard value & ~UInt32(0x8777) == 0 else { return 225 }
                 guard (value & 0x8000 != 0) == isDirectory else { return 214 }
+                #if os(Windows)
+                return 208 // POSIX permission mapping is not available on this host.
+                #else
                 var permissions = 0
                 for (source, destination) in [(0, 6), (4, 3), (8, 0)] {
                     let bits = Int((value >> source) & 7)
@@ -1189,6 +1192,7 @@ extension DriveWireHost {
                 let url = path.metadataURL ?? URL(fileURLWithPath: rfmRootPath + path.pathname)
                 try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
                 path.attributes[.posixPermissions] = permissions
+                #endif
             }
             rfmPaths[pathNumber] = path
             return 0
