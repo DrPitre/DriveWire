@@ -15,13 +15,15 @@ extension DriveWireHost {
         var pathNumber = 0
         var pathDescriptorAddress = 0
         var mode = 0
+        var nativeModes = false
+        var metadataURL: URL?
         var filePosition = 0
         var pathname = ""
         var localFile : FileHandle? = nil
         var fileContents : Data = Data()
         var attributes = [FileAttributeKey : Any]()
 
-        mutating func openLocalFile(rootPath: String, shouldCreate: Bool = false) -> UInt8 {
+        mutating func openLocalFile(rootPath: String, shouldCreate: Bool = false, contextCreate: Bool = false) -> UInt8 {
             guard !pathname.isEmpty && !pathname.contains("\0") else { return 216 }
 
             let expanded = RFMPathDescriptor.expandMultiDots(pathname)
@@ -39,6 +41,11 @@ extension DriveWireHost {
 
             do {
                 let fileExists = FileManager.default.fileExists(atPath: localPathname)
+                if nativeModes && fileExists {
+                    if mode & 4 != 0 && !FileManager.default.isExecutableFile(atPath: localPathname) { return 214 }
+                    if mode & 1 != 0 && !FileManager.default.isReadableFile(atPath: localPathname) { return 214 }
+                    if mode & 2 != 0 && !FileManager.default.isWritableFile(atPath: localPathname) { return 214 }
+                }
                 if mode & 0x80 != 0 {
                     // Directory open — clamp '..' at the device root.
                     let effectiveLocalPath: String
@@ -59,6 +66,41 @@ extension DriveWireHost {
                         ? String(effectiveLocalPath.dropFirst(rootPath.count))
                         : effectiveLocalPath
                 } else {
+                    if nativeModes && !shouldCreate && mode & 7 == 0 {
+                        guard fileExists else { return 216 }
+                        attributes = try FileManager.default.attributesOfItem(atPath: localPathname)
+                        guard attributes[.type] as? FileAttributeType != .typeDirectory else { return 214 }
+                        metadataURL = URL(fileURLWithPath: localPathname)
+                        return 0
+                    }
+                    if contextCreate {
+                        // Foundation's exclusive create works across macOS, Linux and Windows.
+                        let url = URL(filePath: localPathname)
+                        if mode & 0x10 != 0 || !fileExists {
+                            do {
+                                try Data().write(to: url, options: .withoutOverwriting)
+                            } catch let error as NSError {
+                                if error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError {
+                                    if mode & 0x10 != 0 { return 218 }
+                                } else {
+                                    let parent = (localPathname as NSString).deletingLastPathComponent
+                                    return FileManager.default.fileExists(atPath: parent) ? 214 : 216
+                                }
+                            }
+                        }
+                        // Truncation needs a writable handle even for a read-only result.
+                        if mode & 0x20 == 0 && mode & 0x10 == 0 {
+                            let truncation = try FileHandle(forWritingTo: url)
+                            try truncation.truncate(atOffset: 0)
+                            try truncation.close()
+                        }
+                        if mode & 3 == 1 { localFile = try FileHandle(forReadingFrom: url) }
+                        else if mode & 3 == 2 { localFile = try FileHandle(forWritingTo: url) }
+                        else { localFile = try FileHandle(forUpdating: url) }
+                        if mode & 0x20 != 0 { filePosition = Int(try localFile!.seekToEnd()) }
+                        attributes = try FileManager.default.attributesOfItem(atPath: localPathname)
+                        return 0
+                    }
                     if !fileExists {
                         guard shouldCreate else { return 216 }
                         // Check parent directory is writable before creating
@@ -76,15 +118,14 @@ extension DriveWireHost {
                         if needsWrite && !FileManager.default.isWritableFile(atPath: localPathname) {
                             return 214  // E$FNA — write access denied
                         }
-                        if !FileManager.default.isReadableFile(atPath: localPathname) {
+                        if (!nativeModes || mode & 5 != 0) && !FileManager.default.isReadableFile(atPath: localPathname) {
                             return 214  // E$FNA — read access denied
                         }
                     }
                     let url = URL(filePath: localPathname)
                     let needsWrite = (mode & 0x0A) != 0 || shouldCreate
-                    localFile = needsWrite
-                        ? try FileHandle(forUpdating: url)
-                        : try FileHandle(forReadingFrom: url)
+                    if nativeModes && mode & 7 == 2 { localFile = try FileHandle(forWritingTo: url) }
+                    else { localFile = needsWrite ? try FileHandle(forUpdating: url) : try FileHandle(forReadingFrom: url) }
                     // Regular files are read through their live handle. Only directories
                     // use fileContents, which holds their synthesized OS-9 records.
                     attributes = try FileManager.default.attributesOfItem(atPath: localPathname)
@@ -184,6 +225,9 @@ extension DriveWireHost {
         /// Logical size without changing the RFM cursor. Handle offsets are always
         /// set from filePosition before I/O, so a size query can safely seek to EOF.
         var byteCount: Int {
+            if let url = metadataURL {
+                return ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int) ?? 0
+            }
             if let file = localFile {
                 if let length = try? file.seekToEnd(), let count = Int(exactly: length) {
                     return count
@@ -207,6 +251,7 @@ extension DriveWireHost {
         }
 
         mutating func readFromFile(maximumCount: Int) -> (UInt8, Data) {
+            if nativeModes && mode & 5 == 0 { return (203, Data()) }
             guard maximumCount > 0 else { return (0, Data()) }
             if let file = localFile {
                 do {
@@ -227,6 +272,7 @@ extension DriveWireHost {
         }
 
         mutating func writeToFile(data: Data, translateCR: Bool = false) -> UInt8 {
+            if nativeModes && mode & 2 == 0 { return 203 }
             guard let file = localFile else { return 216 }
             let bytesToWrite: Data
             if translateCR {
@@ -295,11 +341,11 @@ extension DriveWireHost {
             case DWRFMTransaction.OP_RFM_SEEK.rawValue:
                 processor = OPRFMSEEK
             case DWRFMTransaction.OP_RFM_READ.rawValue:
-                processor = OPRFMREAD
+                processor = { self.OPRFMREAD(data: $0) }
             case DWRFMTransaction.OP_RFM_WRITE.rawValue:
                 processor = OPRFMWRITE
             case DWRFMTransaction.OP_RFM_READLN.rawValue:
-                processor = OPRFMREADLN
+                processor = { self.OPRFMREADLN(data: $0) }
             case DWRFMTransaction.OP_RFM_WRITLN.rawValue:
                 processor = OPRFMWRITLN
             case DWRFMTransaction.OP_RFM_GETSTT.rawValue:
@@ -345,8 +391,8 @@ extension DriveWireHost {
         }
         let header = Data([data[0], data[1], 0, data[5]])
         switch operation {
-        case 1: _ = OPRFMCREATE(data: header)
-        case 2: _ = OPRFMOPEN(data: header)
+        case 1: _ = rfmOpen(data: header, shouldCreate: true, contextCreate: true)
+        case 2: _ = rfmOpen(data: header, shouldCreate: false, contextModes: true)
         case 3: _ = OPRFMMAKDIR(data: header)
         case 4: _ = OPRFMCHGDIR(data: header, contextReply: true)
         case 5: _ = OPRFMDELETE(data: header)
@@ -366,7 +412,7 @@ extension DriveWireHost {
         return rfmOpen(data: data, shouldCreate: false)
     }
 
-    func rfmOpen(data: Data, shouldCreate: Bool) -> Int {
+    func rfmOpen(data: Data, shouldCreate: Bool, contextCreate: Bool = false, contextModes: Bool = false) -> Int {
         var result = 0
         let expectedCount = 4
         var capturedPathNumber = 0
@@ -378,6 +424,7 @@ extension DriveWireHost {
             descriptor.processID = Int(data[1])
             descriptor.parentProcessID = Int(data[2])
             descriptor.mode = Int(data[3])
+            descriptor.nativeModes = contextModes || contextCreate
             rfmPaths[capturedPathNumber] = descriptor
             result = expectedCount
             processor = OPRFMGETPATH
@@ -395,7 +442,14 @@ extension DriveWireHost {
             let pathname = resolveRFMPathname(String(bytes: pathBytes, encoding: .ascii) ?? "",
                                               processID: pid, parentProcessID: ppid, isExec: isExec)
             rfmPaths[capturedPathNumber]?.pathname = pathname
-            let errorCode = rfmPaths[capturedPathNumber]?.openLocalFile(rootPath: rfmRootPath, shouldCreate: shouldCreate) ?? 0xFF
+            let localPath = URL(fileURLWithPath: rfmRootPath + pathname).standardized.path
+            let conflict = rfmPaths.contains { number, existing in
+                number != capturedPathNumber && ((mode & 0x40 != 0) || (existing.mode & 0x40 != 0))
+                    && sameRFMFile(existing, localPath: localPath)
+            }
+            let errorCode: UInt8
+            if conflict { errorCode = 253 }
+            else { errorCode = rfmPaths[capturedPathNumber]?.openLocalFile(rootPath: rfmRootPath, shouldCreate: shouldCreate, contextCreate: contextCreate) ?? 0xFF }
             if errorCode != 0 {
                 // Failed open — remove the descriptor so the slot is clean for reuse.
                 rfmPaths.removeValue(forKey: capturedPathNumber)
@@ -543,10 +597,14 @@ extension DriveWireHost {
         // DD/SYS may point outside DD, but its guest parent must remain DD.
         let url = URL(fileURLWithPath: path).standardized
         let key = rfmIdentityPath(url)
+        return lsnForCanonicalPath(key, hostPath: path)
+    }
+
+    private func lsnForCanonicalPath(_ key: String, hostPath: String) -> Int {
         if let existing = rfmLSNByPath[key] { return existing }
         let lsn = rfmLSNCounter
         rfmLSNByPath[key] = lsn
-        rfmLSNToPath[lsn] = path
+        rfmLSNToPath[lsn] = hostPath
         rfmLSNCounter += 1
         return lsn
     }
@@ -594,9 +652,14 @@ extension DriveWireHost {
         entries.append(contentsOf: RFMPathDescriptor.makeOS9DirEntry(".",  lsn: lsnForPath(selfPath)))
 
         if let contents = try? FileManager.default.contentsOfDirectory(atPath: dirPath) {
+            // Enumeration supplies stored child spellings; normalize the parent once.
+            // Re-enumerating every ancestor for every child is quadratic for large dirs.
+            let canonicalDirectory = URL(fileURLWithPath: rfmIdentityPath(URL(fileURLWithPath: selfPath)))
             for name in contents.sorted() {
                 let childPath = dirPath + "/" + name
-                entries.append(contentsOf: RFMPathDescriptor.makeOS9DirEntry(name, lsn: lsnForPath(childPath)))
+                let key = canonicalDirectory.appendingPathComponent(name).path
+                entries.append(contentsOf: RFMPathDescriptor.makeOS9DirEntry(name,
+                    lsn: lsnForCanonicalPath(key, hostPath: childPath)))
             }
         }
         return entries
@@ -726,6 +789,16 @@ extension DriveWireHost {
         }
     }
 
+    private func sameRFMFile(_ descriptor: RFMPathDescriptor, localPath: String) -> Bool {
+        guard descriptor.localFile != nil || descriptor.metadataURL != nil || descriptor.mode & 0x80 != 0 else { return false }
+        let candidate = URL(fileURLWithPath: rfmRootPath + descriptor.pathname).resolvingSymlinksInPath().path
+        let target = URL(fileURLWithPath: localPath).resolvingSymlinksInPath().path
+        if candidate == target { return true }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: localPath), attrs[.systemFileNumber] != nil else { return false }
+        return (descriptor.attributes[.systemFileNumber] as? NSNumber) == (attrs[.systemFileNumber] as? NSNumber)
+            && (descriptor.attributes[.systemNumber] as? NSNumber) == (attrs[.systemNumber] as? NSNumber)
+    }
+
     func OPRFMDELETE(data: Data) -> Int {
         var result = 0
         let expectedCount = 4
@@ -762,7 +835,11 @@ extension DriveWireHost {
                 if resolved == normalizedRoot || resolved.hasPrefix(normalizedRoot + "/") {
                     do {
                         let attrs = try FileManager.default.attributesOfItem(atPath: resolved)
-                        if attrs[.type] as? FileAttributeType == .typeDirectory {
+                        if rfmPaths.values.contains(where: { sameRFMFile($0, localPath: resolved) }) {
+                            errorCode = 253 // E$Share: target is open.
+                        } else if !FileManager.default.isWritableFile(atPath: resolved) {
+                            errorCode = 214
+                        } else if attrs[.type] as? FileAttributeType == .typeDirectory {
                             // Only delete if empty (deldir path)
                             let contents = try FileManager.default.contentsOfDirectory(atPath: resolved)
                             if contents.isEmpty {
@@ -809,8 +886,7 @@ extension DriveWireHost {
         return result
     }
 
-    // Receives: path#(1) then maxBytes(2). Sends: count(1) then count bytes.
-    // count=0 signals EOF; rfm.asm treats it as E$EOF.
+    // Receives: path(1), maximum count(2). Replies: status(1), count(2), payload.
     func OPRFMREAD(data: Data) -> Int {
         var result = 0
         let expectedCount = 3
@@ -826,17 +902,16 @@ extension DriveWireHost {
                 let ec = errorCode != 0 ? Int(errorCode) : Int(lineData.count)
                 log += "OP_RFM_READ(path#\(pathNumber), max=\(maxBytes)) -> \(ec)\n"
                 print("OP_RFM_READ(path#\(pathNumber), max=\(maxBytes)) -> \(ec)")
-                if errorCode != 0 {
-                    delegate?.dataAvailable(host: self, data: Data([0x00, 0x00]))
-                } else {
-                    delegate?.dataAvailable(host: self, data: Data([UInt8(lineData.count >> 8), UInt8(lineData.count & 0xFF)]))
+                let count = errorCode == 0 ? lineData.count : 0
+                delegate?.dataAvailable(host: self, data: Data([errorCode, UInt8(count >> 8), UInt8(count & 0xFF)]))
+                if errorCode == 0 {
                     if !lineData.isEmpty {
                         Thread.sleep(forTimeInterval: 0.002)
                         delegate?.dataAvailableAfterReceiveBoundary(host: self, data: lineData)
                     }
                 }
             } else {
-                delegate?.dataAvailable(host: self, data: Data([0x00, 0x00]))
+                delegate?.dataAvailable(host: self, data: Data([201, 0, 0]))
             }
             resetState()
         }
@@ -844,8 +919,7 @@ extension DriveWireHost {
         return result
     }
 
-    // Receives: path#(1) then count(2) then count bytes. No response.
-    // Receives: path#(1) then count(2) then count bytes. No response.
+    // Receives: path(1), count(2), payload. Replies with one status byte.
     func OPRFMWRITE(data: Data) -> Int {
         var result = 0
         let headerCount = 3
@@ -855,12 +929,12 @@ extension DriveWireHost {
             let byteCount = Int(data[1]) * 256 + Int(data[2])
             let totalCount = headerCount + byteCount
             if data.count >= totalCount {
-                let key = rfmPaths[pathNumber] != nil ? pathNumber
-                    : rfmPaths.first { $0.value.localFile != nil }?.key
-                if let k = key, var descriptor = rfmPaths[k] {
-                    _ = descriptor.writeToFile(data: Data(data[headerCount..<totalCount]))
-                    rfmPaths[k] = descriptor
+                var status: UInt8 = 201
+                if var descriptor = rfmPaths[pathNumber] {
+                    status = descriptor.writeToFile(data: Data(data[headerCount..<totalCount]))
+                    rfmPaths[pathNumber] = descriptor
                 }
+                delegate?.dataAvailable(host: self, data: Data([status]))
                 log += "OP_RFM_WRITE(path#\(pathNumber), bytes=\(byteCount))\n"
                 print("OP_RFM_WRITE(path#\(pathNumber), bytes=\(byteCount))")
                 result = totalCount
@@ -871,7 +945,7 @@ extension DriveWireHost {
         return result
     }
 
-    // Receives: path#(1) then maxBytes(2). Sends: count(1) then count bytes.
+    // Receives: path(1), maximum count(2). Replies: status(1), count(2), payload.
     func OPRFMREADLN(data: Data) -> Int {
         var result = 0
         let expectedCount = 3
@@ -887,17 +961,16 @@ extension DriveWireHost {
                 let ec = errorCode != 0 ? Int(errorCode) : Int(lineData.count)
                 log += "OP_RFM_READLN(path#\(pathNumber), max=\(maxBytes)) -> \(ec)\n"
                 print("OP_RFM_READLN(path#\(pathNumber), max=\(maxBytes)) -> \(ec)")
-                if errorCode != 0 {
-                    delegate?.dataAvailable(host: self, data: Data([0x00, 0x00]))
-                } else {
-                    delegate?.dataAvailable(host: self, data: Data([UInt8(lineData.count >> 8), UInt8(lineData.count & 0xFF)]))
+                let count = errorCode == 0 ? lineData.count : 0
+                delegate?.dataAvailable(host: self, data: Data([errorCode, UInt8(count >> 8), UInt8(count & 0xFF)]))
+                if errorCode == 0 {
                     if !lineData.isEmpty {
                         Thread.sleep(forTimeInterval: 0.002)
                         delegate?.dataAvailableAfterReceiveBoundary(host: self, data: lineData)
                     }
                 }
             } else {
-                delegate?.dataAvailable(host: self, data: Data([0x00, 0x00]))
+                delegate?.dataAvailable(host: self, data: Data([201, 0, 0]))
             }
             resetState()
         }
@@ -905,7 +978,7 @@ extension DriveWireHost {
         return result
     }
 
-    // Receives: path#(1) then count(2) then count bytes. No response.
+    // Receives: path(1), count(2), payload. Replies with one status byte.
     func OPRFMWRITLN(data: Data) -> Int {
         var result = 0
         let headerCount = 3
@@ -915,12 +988,12 @@ extension DriveWireHost {
             let byteCount = Int(data[1]) * 256 + Int(data[2])
             let totalCount = headerCount + byteCount
             if data.count >= totalCount {
-                let key = rfmPaths[pathNumber] != nil ? pathNumber
-                    : rfmPaths.first { $0.value.localFile != nil }?.key
-                if let k = key, var descriptor = rfmPaths[k] {
-                    _ = descriptor.writeToFile(data: Data(data[headerCount..<totalCount]), translateCR: true)
-                    rfmPaths[k] = descriptor
+                var status: UInt8 = 201
+                if var descriptor = rfmPaths[pathNumber] {
+                    status = descriptor.writeToFile(data: Data(data[headerCount..<totalCount]), translateCR: true)
+                    rfmPaths[pathNumber] = descriptor
                 }
+                delegate?.dataAvailable(host: self, data: Data([status]))
                 log += "OP_RFM_WRITLN(path#\(pathNumber), bytes=\(byteCount))\n"
                 print("OP_RFM_WRITLN(path#\(pathNumber), bytes=\(byteCount))")
                 result = totalCount

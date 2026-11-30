@@ -35,7 +35,9 @@ def path_request(peer, op, name, cookie=b'\0\0\0', pid=1, mode=1):
 
 def read(peer, count):
     peer.sendall(bytes([0xd6, 7, 1]) + count.to_bytes(2, 'big'))
-    size = int.from_bytes(receive(peer, 2), 'big')
+    header = receive(peer, 3)
+    status, size = header[0], int.from_bytes(header[1:], 'big')
+    assert status in (0, 211) and (status == 0 or size == 0), header
     assert size <= count
     return receive(peer, size)
 
@@ -54,6 +56,7 @@ def check(binary, isolate_runtime):
         (root/'DD/marker').write_bytes(b'ROOT')
         (root/'DD/child/marker').write_bytes(b'CHILD')
         (root/'DD/CMDS/grfdrv').write_bytes(b'GRAPHICS')
+        (root/'DD/CMDS/grfdrv').chmod(0o755)
         boot = bytes(i % 251 for i in range(1025))
         (root/'OS9Boot').write_bytes(boot)
         with socket.socket() as reservation:
@@ -97,6 +100,7 @@ def check(binary, isolate_runtime):
                     path_request(peer, 1, 'file', inherited, mode=3)
                     payload = bytes(range(256)) + b'\0\xff\r'
                     peer.sendall(b'\xd6\x08\x01' + len(payload).to_bytes(2, 'big') + payload)
+                    assert receive(peer, 1) == b'\0'
                     assert request(peer, b'\xd6\x06\x01\0\0\0\0', 1) == b'\0'
                     assert read(peer, 512) == payload
                     assert request(peer, b'\xd6\x0b\x01\x02', 4) == len(payload).to_bytes(4, 'big')
