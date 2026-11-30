@@ -42,7 +42,11 @@ extension DriveWireHost {
             do {
                 let fileExists = FileManager.default.fileExists(atPath: localPathname)
                 if nativeModes && fileExists {
+                    #if !os(Windows)
+                    // Guest executables are OS-9 modules, often without extensions.
+                    // Windows executable classification cannot represent POSIX execute bits.
                     if mode & 4 != 0 && !FileManager.default.isExecutableFile(atPath: localPathname) { return 214 }
+                    #endif
                     if mode & 1 != 0 && !FileManager.default.isReadableFile(atPath: localPathname) { return 214 }
                     if mode & 2 != 0 && !FileManager.default.isWritableFile(atPath: localPathname) { return 214 }
                 }
