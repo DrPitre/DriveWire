@@ -341,7 +341,7 @@ extension DriveWireHost {
             case DWRFMTransaction.OP_RFM_CHGDIR.rawValue:
                 processor = { self.OPRFMCHGDIR(data: $0) }
             case DWRFMTransaction.OP_RFM_DELETE.rawValue:
-                processor = OPRFMDELETE
+                processor = { self.OPRFMDELETE(data: $0) }
             case DWRFMTransaction.OP_RFM_SEEK.rawValue:
                 processor = OPRFMSEEK
             case DWRFMTransaction.OP_RFM_READ.rawValue:
@@ -399,7 +399,7 @@ extension DriveWireHost {
         case 2: _ = rfmOpen(data: header, shouldCreate: false, contextModes: true)
         case 3: _ = OPRFMMAKDIR(data: header, contextModes: true)
         case 4: _ = OPRFMCHGDIR(data: header, contextReply: true)
-        case 5: _ = OPRFMDELETE(data: header)
+        case 5: _ = OPRFMDELETE(data: header, contextModes: true)
         default: preconditionFailure("invalid context operation")
         }
         _ = processor?(Data(pathname.utf8) + Data([13]))
@@ -811,7 +811,7 @@ extension DriveWireHost {
             && (descriptor.attributes[.systemNumber] as? NSNumber) == (attrs[.systemNumber] as? NSNumber)
     }
 
-    func OPRFMDELETE(data: Data) -> Int {
+    func OPRFMDELETE(data: Data, contextModes: Bool = false) -> Int {
         var result = 0
         let expectedCount = 4
         var capturedPathNumber = 0
@@ -847,7 +847,13 @@ extension DriveWireHost {
                 if resolved == normalizedRoot || resolved.hasPrefix(normalizedRoot + "/") {
                     do {
                         let attrs = try FileManager.default.attributesOfItem(atPath: resolved)
-                        if rfmPaths.values.contains(where: { sameRFMFile($0, localPath: resolved) }) {
+                        let isDirectory = attrs[.type] as? FileAttributeType == .typeDirectory
+                        let relative = String(resolved.dropFirst(normalizedRoot.count)).split(separator: "/")
+                        if contextModes && relative.count <= 1 {
+                            errorCode = 214 // A device root cannot be removed.
+                        } else if contextModes && (capturedMode & 0x80 != 0) != isDirectory {
+                            errorCode = 214 // File and directory deletion are distinct requests.
+                        } else if rfmPaths.values.contains(where: { sameRFMFile($0, localPath: resolved) }) {
                             errorCode = 253 // E$Share: target is open.
                         } else if !FileManager.default.isWritableFile(atPath: resolved) {
                             errorCode = 214
@@ -858,7 +864,7 @@ extension DriveWireHost {
                                 try FileManager.default.removeItem(atPath: resolved)
                                 errorCode = 0
                             } else {
-                                errorCode = 215  // E$DNE — directory not empty
+                                errorCode = contextModes ? 238 : 215 // E$DNE; preserve the legacy reply.
                             }
                         } else {
                             try FileManager.default.removeItem(atPath: resolved)

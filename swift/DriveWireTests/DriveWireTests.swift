@@ -564,7 +564,7 @@ final class DriveWireSwiftTests: XCTestCase, DriveWireDelegate {
         _ = rfmRequest(13,[1])
         XCTAssertEqual(contextPath(3, "../created", pid: 1, cookie: cookie, mode: 3), Data([0]))
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("DD/created").path))
-        XCTAssertEqual(contextPath(5, "../created", pid: 1, cookie: cookie, mode: 2), Data([0]))
+        XCTAssertEqual(contextPath(5, "../created", pid: 1, cookie: cookie, mode: 0x82), Data([0]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("DD/created").path))
     }
 
